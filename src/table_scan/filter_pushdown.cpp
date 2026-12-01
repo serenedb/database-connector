@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -22,13 +23,14 @@ using namespace duckdb;
 
 FilterPushdown::Config
 FilterPushdown::CreateConfig(char identifier_quote, char constant_quote, query::QuoteEscapeStyle escape_style,
-                             const string &blob_literal_prefix, const string &blob_literal_suffix,
-                             const std::string &varchar_comparison_collation, write_distinct_from_t write_distinct_from,
-                             get_constant_range_t get_constant_range) {
+                             query::Dialect dialect, const string &blob_literal_prefix,
+                             const string &blob_literal_suffix, const std::string &varchar_comparison_collation,
+                             write_distinct_from_t write_distinct_from, get_constant_range_t get_constant_range) {
 	Config res;
-	res.identifier_config = query::QueryWriter::CreateConfig(identifier_quote, escape_style);
-	res.constant_config =
-	    query::QueryWriter::CreateConfig(constant_quote, escape_style, blob_literal_prefix, blob_literal_suffix);
+	res.identifier_config =
+	    query::QueryWriter::CreateConfig(identifier_quote, escape_style, std::string(), std::string(), dialect);
+	res.constant_config = query::QueryWriter::CreateConfig(constant_quote, escape_style, blob_literal_prefix,
+	                                                       blob_literal_suffix, dialect);
 	res.varchar_comparison_collation = varchar_comparison_collation;
 	res.write_distinct_from = write_distinct_from;
 	res.get_constant_range = get_constant_range;
@@ -153,6 +155,15 @@ static string WriteNonFiniteComparison(const string &column_name, ExpressionType
 	return always_true ? column_name + " IS NOT NULL" : "FALSE";
 }
 
+static bool Collates(const FilterPushdown::Config &config, const Value &constant) {
+	return constant.type().id() == LogicalTypeId::VARCHAR && !config.varchar_comparison_collation.empty();
+}
+
+static string WriteCollated(const FilterPushdown::Config &config, const string &constant_string) {
+	return constant_string + " COLLATE " +
+	       query::QueryWriter::WriteQuotedAndEscaped(config.identifier_config, config.varchar_comparison_collation);
+}
+
 static string WriteComparison(const FilterPushdown::Config &config, const string &column_name,
                               ExpressionType comparison_type, const Value &constant) {
 	if (config.get_constant_range) {
@@ -161,26 +172,41 @@ static string WriteComparison(const FilterPushdown::Config &config, const string
 			return WriteNonFiniteComparison(column_name, comparison_type, range);
 		}
 	}
-	string constant_string = query::QueryWriter::WriteConstant(config.constant_config, constant);
+	const auto constant_string = query::QueryWriter::WriteConstant(config.constant_config, constant);
+	const bool collates = Collates(config, constant);
+	const auto compared = collates ? WriteCollated(config, constant_string) : constant_string;
 	if ((comparison_type == ExpressionType::COMPARE_DISTINCT_FROM ||
 	     comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) &&
 	    config.write_distinct_from) {
-		return config.write_distinct_from(comparison_type, column_name, constant_string);
+		return config.write_distinct_from(comparison_type, column_name, compared);
 	}
 	string operator_string = GetComparizonOperator(comparison_type);
 	if (operator_string.empty()) {
 		return string();
 	}
-	return StringUtil::Format("%s %s %s", column_name, operator_string, constant_string);
+	auto comparison = StringUtil::Format("%s %s %s", column_name, operator_string, compared);
+	if (collates && comparison_type == ExpressionType::COMPARE_EQUAL) {
+		return "(" + column_name + " = " + constant_string + " AND " + comparison + ")";
+	}
+	return comparison;
 }
 
 static string WriteConjunction(const FilterPushdown::Config &config, const string &column_name,
                                const vector<unique_ptr<Expression>> &filters, const string &op) {
+	const bool is_or = op == "OR";
 	vector<string> filter_entries;
 	for (auto &filter : filters) {
 		auto new_filter = FilterPushdown::TransformFilterExpression(config, column_name, *filter);
 		if (new_filter.empty()) {
-			continue;
+			// An optional (advisory) filter wrapper may be dropped from an AND: it
+			// widens the SQL, never the result (the real predicate is enforced above
+			// the scan). Dropping anything from an OR narrows the result, and dropping
+			// a real AND conjunct widens the SQL past the filter -- both make the SQL
+			// lie, so the whole filter renders empty and stays local.
+			if (!is_or && ExpressionFilter::IsRootOptionalExpression(*filter)) {
+				continue;
+			}
+			return string();
 		}
 		filter_entries.push_back(std::move(new_filter));
 	}
@@ -196,6 +222,8 @@ static string WriteCompareIn(const FilterPushdown::Config &config, const string 
 		return string();
 	}
 	string in_list;
+	string collated_list;
+	bool collates = false;
 	for (idx_t i = 1; i < op.GetChildren().size(); i++) {
 		if (op.GetChildren()[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 			return string();
@@ -210,55 +238,21 @@ static string WriteCompareIn(const FilterPushdown::Config &config, const string 
 		}
 		if (!in_list.empty()) {
 			in_list += ", ";
+			collated_list += ", ";
 		}
-		in_list += query::QueryWriter::WriteConstant(config.constant_config, constant);
+		const auto constant_string = query::QueryWriter::WriteConstant(config.constant_config, constant);
+		collates = Collates(config, constant);
+		in_list += constant_string;
+		collated_list += collates ? WriteCollated(config, constant_string) : constant_string;
 	}
 	if (in_list.empty()) {
 		// all elements were non-finite - the filter matches no rows
 		return "FALSE";
 	}
-	return column_name + " IN (" + in_list + ")";
-}
-
-static string WriteConstantFilter(const FilterPushdown::Config &config, const string &column_name,
-                                  ExpressionType comparison_type, const Value &constant) {
-	string comparison = WriteComparison(config, column_name, comparison_type, constant);
-	if (constant.type().id() == LogicalTypeId::VARCHAR && !config.varchar_comparison_collation.empty()) {
-		string collation =
-		    query::QueryWriter::WriteQuotedAndEscaped(config.identifier_config, config.varchar_comparison_collation);
-		comparison += " COLLATE " + collation;
+	if (!collates) {
+		return column_name + " IN (" + in_list + ")";
 	}
-	return comparison;
-}
-
-static string TransformComparison(const FilterPushdown::Config &config, const string &column_name,
-                                  const Expression &expr) {
-	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto comparison_type = comparison.GetExpressionType();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	const Value *constant = nullptr;
-	if (IsDirectReference(left) && right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		constant = &right.Cast<BoundConstantExpression>().GetValue();
-	} else if (left.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && IsDirectReference(right)) {
-		constant = &left.Cast<BoundConstantExpression>().GetValue();
-		comparison_type = FlipComparisonExpression(comparison_type);
-	} else {
-		return string();
-	}
-	if (!IsTypeSupported(*constant)) {
-		return string();
-	}
-	if (config.get_constant_range) {
-		auto constant_range = config.get_constant_range(*constant);
-		if (constant_range != FilterConstantRange::FINITE) {
-			// the constant cannot be represented in MySQL - but the column can never contain
-			// a non-finite value either, so the comparison has a known outcome
-			return WriteNonFiniteComparison(column_name, comparison_type, constant_range);
-		}
-	}
-	auto constant_string = query::QueryWriter::WriteConstant(config.constant_config, *constant);
-	return WriteComparison(config, column_name, comparison_type, constant_string);
+	return "(" + column_name + " IN (" + in_list + ") AND " + column_name + " IN (" + collated_list + "))";
 }
 
 static string TransformExpressionSubject(const FilterPushdown::Config &config, const string &column_name,
@@ -281,8 +275,15 @@ static string TransformExpressionSubject(const FilterPushdown::Config &config, c
 		if (struct_type.id() != LogicalTypeId::STRUCT || StructType::IsUnnamed(struct_type)) {
 			return string();
 		}
-		auto child_name = query::QueryWriter::WriteQuotedAndEscaped(
-		    config.identifier_config, StructType::GetChildName(struct_type, child_idx).GetIdentifierName());
+		auto field = StructType::GetChildName(struct_type, child_idx).GetIdentifierName();
+		auto &identifier_config = config.identifier_config;
+		if (identifier_config.dialect == query::Dialect::ClickHouse) {
+			// ClickHouse addresses a Tuple field as tupleElement(col, 'name').
+			auto constant_config = query::QueryWriter::CreateConfig('\'', identifier_config.escape_style);
+			return "tupleElement(" + parent_name + ", " +
+			       query::QueryWriter::WriteQuotedAndEscaped(constant_config, field) + ")";
+		}
+		auto child_name = query::QueryWriter::WriteQuotedAndEscaped(identifier_config, field);
 		return "(" + parent_name + ")." + child_name;
 	}
 	default:
@@ -311,7 +312,7 @@ string FilterPushdown::TransformFilterExpression(const FilterPushdown::Config &c
 		if (!constant || subject.empty() || !IsTypeSupported(*constant)) {
 			return string();
 		}
-		return WriteConstantFilter(config, subject, comparison_type, *constant);
+		return WriteComparison(config, subject, comparison_type, *constant);
 	}
 
 	switch (expr.GetExpressionClass()) {
@@ -358,24 +359,7 @@ string FilterPushdown::TransformFilterExpression(const FilterPushdown::Config &c
 			return data.child_filter_expr ? TransformFilterExpression(config, column_name, *data.child_filter_expr)
 			                              : string();
 		}
-		if (func.Function().GetName() == DynamicFilterScalarFun::NAME) {
-			return string();
-		}
-
-		switch (expr.GetExpressionType()) {
-		case ExpressionType::COMPARE_EQUAL:
-		case ExpressionType::COMPARE_NOTEQUAL:
-		case ExpressionType::COMPARE_LESSTHAN:
-		case ExpressionType::COMPARE_GREATERTHAN:
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		case ExpressionType::COMPARE_DISTINCT_FROM:
-		case ExpressionType::COMPARE_NOT_DISTINCT_FROM: {
-			return TransformComparison(config, column_name, expr);
-		}
-		default:
-			return string();
-		}
+		return string();
 	}
 	default:
 		return string();
@@ -385,7 +369,9 @@ string FilterPushdown::TransformFilterExpression(const FilterPushdown::Config &c
 string FilterPushdown::TransformFilter(const FilterPushdown::Config &config, const string &column_name,
                                        const TableFilter &filter, column_t column_id) {
 	if (IsVirtualColumn(column_id)) {
-		return "FALSE";
+		// A rowid has no remote SQL identity; rendering anything (the old FALSE)
+		// makes the SQL narrower than the filter. Unrenderable -> stays local.
+		return string();
 	}
 	string column_name_quoted = query::QueryWriter::WriteQuotedAndEscaped(config.identifier_config, column_name);
 	auto &expr = FilterUtil::GetExpression(filter, "FilterPushdown::TransformFilter");
