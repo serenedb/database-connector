@@ -23,7 +23,7 @@ struct AcquireModeHelpers {
 		} else if (ms == "try") {
 			return AcquireMode::TRY;
 		} else {
-			throw PoolException("Invalid unsupported acquire mode: '" + mode_str + "'");
+			throw PoolException("Invalid acquire mode '" + mode_str + "': expected 'force', 'wait' or 'try'");
 		}
 	}
 
