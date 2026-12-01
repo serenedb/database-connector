@@ -1,5 +1,6 @@
 #include "dbconnector/table_scan/filter_util.hpp"
 
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -18,8 +19,23 @@ bool FilterUtil::IsInternalFilter(const duckdb::TableFilter &filter) {
 }
 
 bool FilterUtil::IsInternalExpression(const duckdb::Expression &expr) {
-	return expr.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION &&
-	       duckdb::TableFilterFunctions::IsTableFilterFunction(expr.Cast<duckdb::BoundFunctionExpression>().Function());
+	if (expr.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
+		return duckdb::TableFilterFunctions::IsTableFilterFunction(
+		    expr.Cast<duckdb::BoundFunctionExpression>().Function());
+	}
+	if (expr.GetExpressionType() != duckdb::ExpressionType::CONJUNCTION_AND) {
+		return false;
+	}
+	auto &children = expr.Cast<duckdb::BoundConjunctionExpression>().GetChildren();
+	if (children.empty()) {
+		return false;
+	}
+	for (auto &child : children) {
+		if (!IsInternalExpression(*child)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 std::string FilterUtil::ToString(const duckdb::TableFilter &filter) {
