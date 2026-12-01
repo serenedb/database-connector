@@ -35,7 +35,7 @@ TEST_CASE("Test query writer identifier", group_name) {
 static std::string TransformExpression(duckdb::unique_ptr<duckdb::Expression> expr) {
 	//! the Postgres blob literal configuration: '\x<hex>'::BYTEA
 	auto config = dbconnector::table_scan::FilterPushdown::CreateConfig('"', '\'', QuoteEscapeStyle::DOUBLE_QUOTE,
-	                                                                    "'\\x", "'::BYTEA");
+	                                                                    Dialect::Postgres, "'\\x", "'::BYTEA");
 	duckdb::ExpressionFilter filter(std::move(expr));
 	return dbconnector::table_scan::FilterPushdown::TransformFilter(config, "col", filter, 0);
 }

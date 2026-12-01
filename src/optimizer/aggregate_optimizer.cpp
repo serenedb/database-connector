@@ -183,7 +183,9 @@ static PushedAggregate TryPushAggregateToMySQL(const AggregateOptimizer::Config 
 
 	if (get.table_filters.HasFilters()) {
 		string where_clause;
-		for (auto &entry : get.table_filters) {
+		auto scan_config =
+		    table_scan::FilterPushdown::CreateConfig('`', '\'', config.escape_style, query::Dialect::Postgres);
+		for (auto &entry : get.table_filters.ColumnFilters()) {
 			ProjectionIndex proj_idx = entry.GetIndex();
 			ColumnIndex col_idx = get.GetColumnIndex(proj_idx);
 			column_t table_col_idx = col_idx.GetPrimaryIndex();
@@ -191,10 +193,11 @@ static PushedAggregate TryPushAggregateToMySQL(const AggregateOptimizer::Config 
 				return res;
 			}
 			auto column_name = get.names[table_col_idx];
-			auto scan_config = table_scan::FilterPushdown::CreateConfig('`', '\'', config.escape_style);
 			auto new_filter = table_scan::FilterPushdown::TransformFilter(scan_config, column_name.GetIdentifierName(),
 			                                                              entry.Filter(), table_col_idx);
 			if (new_filter.empty()) {
+				// A partial WHERE under a remote aggregate returns wrong numbers;
+				// there is no local re-check once the rows are aggregated away.
 				return res;
 			}
 			if (!where_clause.empty()) {
