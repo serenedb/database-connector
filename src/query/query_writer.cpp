@@ -96,6 +96,9 @@ std::string QueryWriter::WriteConstant(const QueryWriter::Config &config, const 
 		}
 		// pass through
 	}
+	if (val.type().id() == LogicalTypeId::FLOAT) {
+		return "'" + val.ToString() + "'::REAL";
+	}
 	if (val.type().IsNumeric() || val.type().id() == LogicalTypeId::BOOLEAN) {
 		return val.ToSQLString();
 	}
