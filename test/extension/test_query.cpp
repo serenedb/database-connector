@@ -33,7 +33,7 @@ TEST_CASE("Test query writer identifier", group_name) {
 static std::string TransformExpression(duckdb::unique_ptr<duckdb::Expression> expr) {
 	//! the Postgres blob literal configuration: '\x<hex>'::BYTEA
 	auto config = dbconnector::table_scan::FilterPushdown::CreateConfig('"', '\'', QuoteEscapeStyle::DOUBLE_QUOTE,
-	                                                                    "'\\x", "'::BYTEA");
+	                                                                    Dialect::Postgres, "'\\x", "'::BYTEA");
 	duckdb::ExpressionFilter filter(std::move(expr));
 	return dbconnector::table_scan::FilterPushdown::TransformFilter(config, "col", filter, 0);
 }
@@ -125,5 +125,5 @@ TEST_CASE("Test query writer TIMESTAMPTZ constants", group_name) {
 	REQUIRE(WriteTimestampTZ(duckdb::timestamp_t::infinity()) == "'infinity'");
 	REQUIRE(WriteTimestampTZ(duckdb::timestamp_t::ninfinity()) == "'-infinity'");
 	auto config = QueryWriter::CreateConfig('\'', QuoteEscapeStyle::DOUBLE_QUOTE);
-	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::TIMESTAMP_TZ)) == "NULL::VARCHAR");
+	REQUIRE(QueryWriter::WriteConstant(config, duckdb::Value(duckdb::LogicalType::TIMESTAMP_TZ)) == "NULL");
 }
