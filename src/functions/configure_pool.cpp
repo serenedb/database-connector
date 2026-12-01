@@ -1,5 +1,7 @@
 #include "dbconnector/functions/configure_pool.hpp"
 
+#include "dbconnector/storage/acquire_mode.hpp"
+
 namespace dbconnector {
 namespace functions {
 
@@ -46,12 +48,7 @@ static std::pair<dbconnector::pool::AcquireMode, bool> LookupAcquireMode(const n
 	if (st_pair.second) {
 		return std::make_pair(dbconnector::pool::AcquireMode::FORCE, true);
 	}
-	try {
-		dbconnector::pool::AcquireMode mode = dbconnector::pool::AcquireModeHelpers::FromString(st_pair.first);
-		return std::make_pair(mode, false);
-	} catch (const std::exception &e) {
-		throw BinderException(e.what());
-	}
+	return std::make_pair(dbconnector::storage::ParseAcquireMode(st_pair.first), false);
 }
 
 ConfigurePool::BindData::BindData(const named_argument_map_t &map)
