@@ -5,6 +5,7 @@
 #include <string>
 
 #include "dbconnector/pool/pool_exception.hpp"
+#include "duckdb/common/exception.hpp"
 
 namespace dbconnector {
 namespace pool {
@@ -23,7 +24,8 @@ struct AcquireModeHelpers {
 		} else if (ms == "try") {
 			return AcquireMode::TRY;
 		} else {
-			throw PoolException("Invalid unsupported acquire mode: '" + mode_str + "'");
+			throw duckdb::InvalidInputException("Invalid acquire mode '%s': expected 'force', 'wait' or 'try'",
+			                                    mode_str);
 		}
 	}
 
