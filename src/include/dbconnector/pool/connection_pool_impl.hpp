@@ -242,7 +242,7 @@ PooledConnection<ConnectionT> ConnectionPool<ConnectionT>::WaitAcquire() {
 		}
 
 		// Spurious wakeups re-evaluate all conditions above. The deadline is not reset.
-		if (pool_cv.wait_until(lock, deadline) == std::cv_status::timeout) {
+		if (WaitForConnection(lock, deadline) == std::cv_status::timeout) {
 			throw PoolException("Connection pool timeout: all " +
 			                    std::to_string(max_connections.load(std::memory_order_relaxed)) +
 			                    " connections in use, waited " +
