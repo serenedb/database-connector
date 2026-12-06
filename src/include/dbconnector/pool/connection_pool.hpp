@@ -84,6 +84,10 @@ protected:
 	virtual bool CheckConnectionAliveNoRoundTrip(ConnectionT &) {
 		return true;
 	}
+	virtual std::cv_status WaitForConnection(std::unique_lock<std::mutex> &lock,
+	                                         std::chrono::steady_clock::time_point deadline) {
+		return pool_cv.wait_until(lock, deadline);
+	}
 
 	//! Calls fn(conn) for each idle connection while holding pool_lock.
 	//! fn MUST NOT call any pool method that acquires pool_lock.
