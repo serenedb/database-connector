@@ -25,7 +25,7 @@ bool OptimizerUtil::FindExtensionGet(const std::string &table_scan_name, Logical
 		return false;
 	}
 	get_out = &get;
-	bind_out = &get.bind_data->Cast<dbconnector::BindData>();
+	bind_out = &get.bind_data.write().Cast<dbconnector::BindData>();
 	return true;
 }
 

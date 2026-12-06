@@ -333,7 +333,7 @@ void OrderByAndLimitOptimizer::Optimize(const OrderByAndLimitOptimizer::Config &
 		default:
 			return;
 		}
-		auto &bind_data = get.bind_data->Cast<dbconnector::BindData>();
+		auto &bind_data = get.bind_data.write().Cast<dbconnector::BindData>();
 		auto &order_by_and_limit_bind_data = bind_data.GetOrderByAndLimitBindData();
 		if (!order_by_and_limit_bind_data.limit_clause.empty()) {
 			return;
