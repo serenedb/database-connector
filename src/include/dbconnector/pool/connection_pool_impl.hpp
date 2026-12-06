@@ -9,6 +9,7 @@
 #include "dbconnector/pool/connection_pool.hpp"
 #include "dbconnector/pool/connection_pool_config.hpp"
 #include "dbconnector/pool/pool_exception.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace dbconnector {
 namespace pool {
@@ -242,7 +243,12 @@ PooledConnection<ConnectionT> ConnectionPool<ConnectionT>::WaitAcquire() {
 		}
 
 		// Spurious wakeups re-evaluate all conditions above. The deadline is not reset.
-		if (pool_cv.wait_until(lock, deadline) == std::cv_status::timeout) {
+		std::cv_status status;
+		{
+			duckdb::TaskScheduler::BlockingScope blocking;
+			status = pool_cv.wait_until(lock, deadline);
+		}
+		if (status == std::cv_status::timeout) {
 			throw PoolException("Connection pool timeout: all " +
 			                    std::to_string(max_connections.load(std::memory_order_relaxed)) +
 			                    " connections in use, waited " +
