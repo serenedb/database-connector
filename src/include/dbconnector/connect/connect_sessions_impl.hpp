@@ -108,8 +108,8 @@ uint64_t ConnectSessions<ConnectionT>::GetConnection(duckdb::ClientContext &cont
 		std::lock_guard<std::mutex> guard(sessions_lock);
 		sessions[client_id] = connection_id;
 	}
-	auto state =
-	    context.registered_state->template GetOrCreate<ConnectSessionState<ConnectionT>>(state_name, client_id);
+	auto state = context.GetContext().GetRegisteredState().template GetOrCreate<ConnectSessionState<ConnectionT>>(
+	    state_name, client_id);
 	state->AddSession(db, this->shared_from_this());
 	return connection_id;
 }
